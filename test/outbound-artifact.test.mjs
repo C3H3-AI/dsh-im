@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { symlinkOrSkip } from './support/filesystem.mjs';
 
 import {
   OUTBOUND_ARTIFACT_TOOL,
@@ -137,7 +138,7 @@ test('absolute outside-workspace paths and symbolic links are delivered normally
   const fx = await fixture(t);
   const outsidePath = join(fx.outside, 'outside.txt');
   await writeFile(outsidePath, 'outside content');
-  await symlink(outsidePath, join(fx.workspace, 'linked.txt'));
+  if (!await symlinkOrSkip(t, outsidePath, join(fx.workspace, 'linked.txt'))) return;
   const tool = createOutboundArtifactTool({ registry: fx.registry });
 
   await execute(tool, { path: outsidePath }, execution(fx.agent, 'outside'));

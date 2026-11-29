@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, realpath, rename, rm, symlink, writeFile } fr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { escapeRegExp, symlinkOrSkip } from './support/filesystem.mjs';
 
 import {
   BotWorkspaceStore,
@@ -1085,13 +1086,13 @@ test('/workspace command supports fresh list numbers, preserves paths, and retur
     (await runWorkspaceCommand(`/workspace ${alternateWorkspace}`, harness)).message,
     new RegExp(alternateWorkspace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
   );
-  assert.match((await runWorkspaceCommand('/workspace 2', harness)).message, new RegExp(alternateWorkspace));
+  assert.match((await runWorkspaceCommand('/workspace 2', harness)).message, new RegExp(escapeRegExp(alternateWorkspace)));
   listed = [];
-  assert.match((await runWorkspaceCommand('/workspace 1', harness)).message, new RegExp(defaultWorkspace));
+  assert.match((await runWorkspaceCommand('/workspace 1', harness)).message, new RegExp(escapeRegExp(defaultWorkspace)));
   assert.match((await runWorkspaceCommand('/workspace 2', harness)).message, /workspacelist/);
   assert.deepEqual(switched, [alternateWorkspace, alternateWorkspace, defaultWorkspace]);
 
-  assert.match((await runWorkspaceCommand(`/WS ${alternateWorkspace}`, harness)).message, new RegExp(alternateWorkspace));
+  assert.match((await runWorkspaceCommand(`/WS ${alternateWorkspace}`, harness)).message, new RegExp(escapeRegExp(alternateWorkspace)));
   assert.equal(await runWorkspaceCommand('/wsnope /tmp', harness), null);
 
   const invalidHarness = {
@@ -1402,7 +1403,7 @@ test('/workspacelist and /sessionlist canonicalize a symbolic-link workspace', a
   const canonicalWorkspace = join(root, 'canonical-workspace');
   const linkedWorkspace = join(root, 'linked-workspace');
   await mkdir(canonicalWorkspace);
-  await symlink(canonicalWorkspace, linkedWorkspace, 'dir');
+  await symlinkOrSkip(t, canonicalWorkspace, linkedWorkspace);
   const requested = [];
   const harness = {
     currentWorkspace() { return linkedWorkspace; },

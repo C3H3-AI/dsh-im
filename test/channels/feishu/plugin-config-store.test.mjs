@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, stat, unlink, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertRestrictiveMode } from '../../support/filesystem.mjs';
 import { PluginConfigStore } from '../../../src/channels/feishu/plugin-config-store.mjs';
 
 test('PluginConfigStore persists non-secret onboarding facts', async () => {
@@ -21,7 +22,7 @@ test('PluginConfigStore persists non-secret onboarding facts', async () => {
 
   const raw = await readFile(path, 'utf8');
   assert.doesNotMatch(raw, /must-not-be-written/);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  await assertRestrictiveMode(path, 0o600);
   assert.equal((await new PluginConfigStore(path).load()).get().appId, 'cli_test');
   assert.equal(store.get().groupResponseMode, 'mention');
   assert.equal(store.get().groupMessagePermissionGranted, false);

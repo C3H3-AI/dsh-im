@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertRestrictiveMode } from '../../support/filesystem.mjs';
 
 import { DingtalkStateStore } from '../../../src/channels/dingtalk/state-store.mjs';
 
@@ -44,7 +45,7 @@ test('state store persists sessions, dedupe IDs, and host-only pending sender re
 
   const storedText = await readFile(path, 'utf8');
   assert.doesNotMatch(storedText, /sessionWebhook|must-not-persist/);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  await assertRestrictiveMode(path, 0o600);
 
   const reloaded = await new DingtalkStateStore(path).load();
   assert.deepEqual(reloaded.pendingSenders(), [updated]);

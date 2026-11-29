@@ -3,6 +3,7 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertPathMatches } from '../../support/filesystem.mjs';
 
 import { createProductionController } from '../../../plugin-src/host/channels/dingtalk/production.mjs';
 
@@ -69,7 +70,7 @@ test('production assembly keeps secrets in credentials and creates per-bot runti
   assert.ok(runtime instanceof Runtime);
   assert.equal(seen.runtimeOptions.clientSecret, 'host-only-secret');
   assert.equal(Object.hasOwn(seen.runtimeOptions, 'outboundArtifactsEnabled'), false);
-  assert.match(seen.statePath, /dt_abc\/state\.json$/);
+  assertPathMatches(seen.statePath, /dt_abc\/state\.json$/);
   await seen.controllerOptions.createRuntime({
     botId: 'dt_disabled',
     config: { botId: 'dt_disabled', clientId: 'dingdisabled' },

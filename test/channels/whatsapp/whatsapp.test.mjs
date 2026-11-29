@@ -10,6 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertRestrictiveMode } from '../../support/filesystem.mjs';
 
 import { DisconnectReason } from '@whiskeysockets/baileys';
 
@@ -177,7 +178,7 @@ test('WhatsApp config stores only linked-device metadata with restrictive permis
   await store.save(linkedConfig());
   assert.equal(store.list()[0].accountJid, ACCOUNT_JID);
   assert.equal(store.list()[0].accessMode, WHATSAPP_ACCESS_MODES.open);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  await assertRestrictiveMode(path, 0o600);
   await assert.rejects(() => store.save(linkedConfig({ botId: 'whatsapp_invalid' })));
 });
 
@@ -237,7 +238,7 @@ test('WhatsApp Web session reports QR and linked identity without printing eithe
     accountJid: ACCOUNT_JID,
     name: 'Harness WhatsApp',
   });
-  assert.equal((await stat(root)).mode & 0o777, 0o700);
+  await assertRestrictiveMode(root, 0o700);
   await session.close();
   assert.equal(ended, true);
 });

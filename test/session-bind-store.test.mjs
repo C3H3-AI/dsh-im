@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { symlinkOrSkip } from './support/filesystem.mjs';
 
 import {
   BotWorkspaceStore,
@@ -146,7 +147,7 @@ test('binding inside the current workspace only replaces the selected conversati
 test('binding through an equivalent real path does not clear a symlink workspace', async (t) => {
   const { root, path, defaultWorkspace } = await fixture(t);
   const linkedWorkspace = join(root, 'default-link');
-  await symlink(defaultWorkspace, linkedWorkspace);
+  if (!await symlinkOrSkip(t, defaultWorkspace, linkedWorkspace)) return;
   const workspaces = await new BotWorkspaceStore(path, { defaultWorkspace: linkedWorkspace }).load();
   await workspaces.ensure('bot_symlink', { workspace: linkedWorkspace });
   const generation = workspaces.generationFor('bot_symlink');

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { assertPathMatches } from './support/filesystem.mjs';
 
 import {
   createHarnessSessionExecutors,
@@ -170,7 +171,7 @@ test('Host file ingress stages bytes in the exact attached Session cwd', async (
 
   assert.equal(staged.files.length, 1);
   assert.equal(staged.files[0].name, 'attached.txt');
-  assert.match(staged.files[0].path, /^\.dsh-im\/inbound\/\d{8}-\d{6}-[^/]+\/01-attached\.txt$/);
+  assertPathMatches(staged.files[0].path, /^\.dsh-im\/inbound\/\d{8}-\d{6}-[^/]+\/01-attached\.txt$/);
   assert.equal(
     await readFile(resolve(sessionWorkspace, staged.files[0].path), 'utf8'),
     'session bytes',

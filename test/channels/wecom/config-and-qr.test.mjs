@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertRestrictiveMode } from '../../support/filesystem.mjs';
 
 import {
   deriveWecomBotIdentity,
@@ -24,7 +25,7 @@ test('Enterprise WeChat config stores only non-secret bot identity with mode 060
   const document = await readFile(path, 'utf8');
   assert.match(document, /bot-enterprise-1/);
   assert.doesNotMatch(document, /private-secret|"secret"/);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  await assertRestrictiveMode(path, 0o600);
   assert.equal(store.get(identity.botId).remoteBotId, 'bot-enterprise-1');
 });
 

@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { assertRestrictiveMode } from '../../support/filesystem.mjs';
 
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -112,7 +113,7 @@ test('AI Office config persists safe aliases without a Device Token', async (t) 
   const raw = await readFile(path, 'utf8');
   assert.doesNotMatch(raw, /office-device-token/);
   assert.match(raw, /office-project/);
-  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  await assertRestrictiveMode(path, 0o600);
   assert.deepEqual(store.get().workspaces, { 'office-project': '/Users/a004/glassespaw-ai-office-web' });
   await assert.rejects(() => store.save(config({ workspaces: { unsafe: 'relative/path' } })), /invalid/);
 });
