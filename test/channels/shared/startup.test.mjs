@@ -9,7 +9,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import { createImHostPlugin } from '../../../plugin-src/host/index.mjs';
 import { installProductionChannel } from '../../../plugin-src/host/channels/shared/startup.mjs';
 import { publicChannelInitializing, publicChannelStartupError } from '../../../plugin-src/host/channels/shared/startup-error.mjs';
-import { setImHostLanguage } from '../../../src/channels/shared/i18n.mjs';
+import { getImHostLanguage, setImHostLanguage } from '../../../src/channels/shared/i18n.mjs';
 
 const channels = await Promise.all([
   ['feishu', 'PluginConfigStore', 'plugin-config-store'],
@@ -17,7 +17,9 @@ const channels = await Promise.all([
   ['wecom', 'WecomConfigStore'], ['wecom-app', 'WecomAppConfigStore'],
   ['qq', 'QqConfigStore'], ['slack', 'SlackConfigStore'],
   ['telegram', 'TelegramConfigStore'], ['discord', 'DiscordConfigStore'],
-  ['whatsapp', 'WhatsappConfigStore'], ['office', 'OfficeConfigStore'],
+  ['whatsapp', 'WhatsappConfigStore'],
+  ['matrix', 'MatrixConfigStore', 'matrix-config-store'],
+  ['email', 'EmailConfigStore'], ['office', 'OfficeConfigStore'],
 ].map(async ([id, storeName, storeFile = 'config-store']) => ({
   id,
   key: id === 'wecom-app' ? 'wecomApp' : id,
@@ -86,17 +88,19 @@ for (const { id, apply, Store, api } of channels) {
     class ConfigStore extends Store {
       async load() { loading.resolve(); await gate.promise; return super.load(); }
     }
-    const fiber = f.start(apply, f.config(id, { rpcAuthority: 'trusted-host', internals: { ConfigStore } }));
+    const fiber = f.start(apply, f.config(id, { internals: { ConfigStore } }));
     try {
       await loading.promise;
       const route = f.routes.get(`/${id}`);
       assert.deepEqual(route.options.methods, ['POST']);
-      assert.equal((await route.handler('connection.status', {}, undefined, { host: 'trusted.example' })).error.code, `${id}-initializing`);
+      const lanHeaders = { host: '192.168.1.100:3080', origin: 'http://192.168.1.100:3080' };
+      assert.equal((await route.handler('connection.status', {}, undefined, lanHeaders)).error.code, `${id}-initializing`);
       assert.equal((await f.call(id)).error.code, `${id}-initializing`);
       assert.equal((await f.call(id, 'bot.delete', { confirm: true })).error.code, `${id}-initializing`);
       gate.resolve();
       await fiber.await();
       assert.equal((await f.call(id)).ok, true);
+      assert.equal((await route.handler('connection.status', {}, undefined, lanHeaders)).ok, true);
       assert.equal(f.routes.get(`/${id}`), route);
       // The original handler still validates payloads; do not coerce null to {}.
       assert.equal((await f.call(id, 'connection.status', null)).error.code, 'bad-request');
@@ -126,19 +130,32 @@ for (const { id, apply, Store, api } of channels) {
       const result = await f.call(id);
       assert.equal(result.ok, false);
       assert.equal(result.error.code, `${id}-startup-config-invalid`);
-      assert.deepEqual(result.error.details, {});
+      if (id === 'weixin') {
+        assert.equal(result.error.details.stage, 'startup.load');
+        assert.match(result.error.details.referenceId, /^WX-CONN-[A-F0-9]{8}$/);
+        assert.equal(result.error.details.file, filename === 'configPath' ? 'config.json' : 'workspaces.json');
+        assert.equal(result.error.details.resource, filename === 'configPath' ? 'account-config' : 'workspace-config');
+        assert.equal(result.error.details.reason, label === 'malformed JSON' ? 'invalid-json' : 'invalid-config');
+        if (label !== 'malformed JSON') {
+          assert.equal(result.error.details.field, 'version');
+          assert.equal(result.error.details.issue, 'unsupported-version');
+        }
+      } else { assert.equal(result.error.details.stage, 'startup.load'); assert.match(result.error.details.referenceId, /^IM-CONN-[A-F0-9]{8}$/); assert.equal(result.error.details.operation, 'startup'); }
       assert.doesNotMatch(JSON.stringify(result), /private-secret-value/);
       assert.equal(await readFile(config[filename], 'utf8'), contents);
       assert.throws(() => (api.unwrapRpcResult ?? api.unwrapOfficeRpc)(result), error => {
         assert.equal(error.code, result.error.code);
         const message = api.presentError ? api.presentError(error).message : error.message;
-        assert.match(message, /config\.json/);
+        assert.match(message, id === 'weixin' && filename === 'workspacesPath' ? /workspaces\.json/ : /config\.json/);
         assert.match(message, /重启 DSH/);
-        if (id === 'office') assert.doesNotMatch(message, /workspaces\.json/);
+        if (id === 'weixin') assert.ok(message.includes(result.error.details.file));
+        else if (id === 'office') assert.doesNotMatch(message, /workspaces\.json/);
         else assert.match(message, /workspaces\.json/);
         return true;
       });
-      await assert.rejects(f.routes.get(`/${id}`).handler('connection.status', {}, undefined, { host: 'remote.example' }), /HTTP 403/);
+      assert.deepEqual(await f.routes.get(`/${id}`).handler('connection.status', {}, undefined, {
+        host: '192.168.1.100:3080', origin: 'http://192.168.1.100:3080',
+      }), result);
       assert.equal((await f.call(id, 'bot.bind-credentials', { token: 'must-not-be-saved' })).error.code, result.error.code);
       assert.equal((await f.call(id, 'connection.status', {}, AbortSignal.abort())).error.code, 'cancelled');
       await fiber.dispose();
@@ -192,13 +209,15 @@ test('the composed host serves other real channels while Feishu is loading and a
     return [key, f.config(id, { internals: { ConfigStore } })];
   }));
   const internals = Object.fromEntries([
-    'installUpdateRpc', 'installInboundTtlRpc', 'installDeliveryRpc', 'installDeliveryHttp', 'installSessionSyncCoordinator',
+    'installUpdateRpc', 'installInboundTtlRpc', 'installDeliverySyncRpc', 'installDeliveryRpc', 'installDeliveryHttp',
+    'installSessionSyncCoordinator', 'installHostLanguage', 'installHostLanguageRpc',
   ].map(name => [name, () => {}]));
   const fiber = f.start(createImHostPlugin(internals).apply, config);
   try {
     // Allow Cordis to enter its activation callback; Feishu stays gated.
     await new Promise(setImmediate);
-    assert.equal(f.routes.size, channels.length);
+    assert.equal(f.routes.size, channels.length + 2);
+    assert.equal(f.routes.has('/dsh-im-sidebar'), true);
     await allLoaded.promise;
     assert.equal((await f.call('feishu')).error.code, 'feishu-initializing');
     // Let the other channels finish their local workspace reconciliation.
@@ -239,6 +258,85 @@ test('startup rolls back prepared resources even when delivery cleanup fails', a
   assert.equal(closed, 1);
   assert.equal(unregistered, 1);
   assert.equal(f.routes.size, 0);
+});
+
+test('an uncaught endpoint failure keeps a final Host diagnostic instead of becoming a management transport failure', async t => {
+  const f = await fixture(t);
+  const fiber = f.start((ctx, config) => installProductionChannel(ctx, config, {
+    channel: 'telegram', rpcChannel: '/telegram',
+    createProduction: async () => ({ controller: {}, async close() {} }),
+    createHandler: () => async () => { throw new Error('private-endpoint-error', { cause: Object.assign(new Error('private-host'), { code: 'ENOTFOUND' }) }); },
+  }), {});
+  await fiber.await();
+  const result = await f.call('telegram', 'bot.reconnect');
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'telegram-operation-failed');
+  assert.equal(result.error.details.reason, 'ENOTFOUND');
+  assert.equal(result.error.details.stage, 'connection.start');
+  assert.match(result.error.details.referenceId, /^IM-CONN-[A-F0-9]{8}$/);
+  assert.doesNotMatch(JSON.stringify(result), /private/);
+});
+
+test('a host language change refreshes every started channel menu and releases on unload', async t => {
+  const previousLanguage = getImHostLanguage();
+  t.after(() => setImHostLanguage(previousLanguage));
+  setImHostLanguage('zh');
+  const f = await fixture(t);
+  const refreshes = [];
+  let failNext = false;
+  const fiber = f.start((ctx, config) => installProductionChannel(ctx, config, {
+    channel: 'telegram', rpcChannel: '/telegram',
+    createProduction: async () => ({
+      controller: {
+        async refreshCommandMenus() {
+          refreshes.push(getImHostLanguage());
+          if (failNext) {
+            failNext = false;
+            throw new Error('private-refresh-failure');
+          }
+          return refreshes.length;
+        },
+      },
+      async close() {},
+    }),
+    createHandler: () => async () => ({ ok: true, value: {} }),
+  }), {});
+  await fiber.await();
+  assert.deepEqual(refreshes, [], 'connecting a channel is not itself a language change');
+
+  setImHostLanguage('en');
+  await new Promise(setImmediate);
+  assert.deepEqual(refreshes, ['en']);
+
+  // A rejected refresh is contained: the next language change still refreshes.
+  failNext = true;
+  setImHostLanguage('zh');
+  await new Promise(setImmediate);
+  setImHostLanguage('en');
+  await new Promise(setImmediate);
+  assert.deepEqual(refreshes, ['en', 'zh', 'en']);
+
+  await fiber.dispose();
+  setImHostLanguage('zh');
+  await new Promise(setImmediate);
+  assert.equal(refreshes.length, 3, 'an unloaded channel no longer observes the language');
+});
+
+test('a channel without a platform-side command menu ignores language changes', async t => {
+  const previousLanguage = getImHostLanguage();
+  t.after(() => setImHostLanguage(previousLanguage));
+  setImHostLanguage('zh');
+  const f = await fixture(t);
+  const fiber = f.start((ctx, config) => installProductionChannel(ctx, config, {
+    channel: 'office', rpcChannel: '/office',
+    createProduction: async () => ({ controller: {}, async close() {} }),
+    createHandler: () => async () => ({ ok: true, value: {} }),
+  }), {});
+  await fiber.await();
+  setImHostLanguage('en');
+  await new Promise(setImmediate);
+  assert.equal((await f.call('office')).ok, true);
+  await fiber.dispose();
 });
 
 test('disposing a channel during initialization closes the late controller and removes its route', async t => {

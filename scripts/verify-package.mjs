@@ -23,6 +23,7 @@ const required = [
   'lib/client.js',
   'bin/dsh-im.mjs',
   'cordis.patch.yml',
+  'scripts/verify-injected-context.mjs',
   'README.md',
   'README.en.md',
   'PROACTIVE_DELIVERY.md',
@@ -45,6 +46,8 @@ const required = [
   'plugin-src/host/channels/telegram/index.mjs',
   'plugin-src/host/channels/discord/index.mjs',
   'plugin-src/host/channels/whatsapp/index.mjs',
+  'plugin-src/host/channels/matrix/index.mjs',
+  'plugin-src/client/channels/matrix/index.js',
   'src/channels/feishu/feishu-runtime.mjs',
   'src/channels/weixin/weixin-runtime.mjs',
   'src/channels/dingtalk/dingtalk-runtime.mjs',
@@ -56,6 +59,8 @@ const required = [
   'src/channels/discord/discord-runtime.mjs',
   'src/channels/whatsapp/whatsapp-runtime.mjs',
   'src/channels/whatsapp/whatsapp-web-session.mjs',
+  'src/channels/matrix/matrix-runtime.mjs',
+  'src/channels/matrix/matrix-api.mjs',
   'src/channels/shared/context-enhancement.mjs',
 ];
 await Promise.all(required.map((path) => access(resolve(root, path))));
@@ -118,6 +123,34 @@ if (forbiddenDshLockPaths.length > 0) {
   );
 }
 
+// The client inject list and the compatibility baseline both name host-side
+// packages and releases that live outside this repository, so a stale entry
+// passes every bundle assertion below while it silently costs the client row its
+// load order (or advertises a baseline the build was never verified against).
+const compatibility = manifest.dsh?.compatibility ?? {};
+const clientInject = manifest.dsh?.client?.inject ?? [];
+if (typeof compatibility.dsh !== 'string'
+  || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(compatibility.dsh)
+  || compatibility.dshReleases?.[compatibility.dsh] !== 'compatible') {
+  throw new Error('dsh.compatibility.dsh must name a release that dshReleases marks compatible');
+}
+if (clientInject.length === 0 || new Set(clientInject).size !== clientInject.length) {
+  throw new Error('dsh.client.inject must list unique DSH client packages');
+}
+for (const name of clientInject) {
+  if (!/^@deepseek-ai\/dsh-client-[a-z0-9-]+$/u.test(name)) {
+    throw new Error(`dsh.client.inject must name DSH client packages: ${name}`);
+  }
+}
+// Neither package is a Web client row on DSH 0.2.2-rc.5: the runtime package
+// stopped publishing after 0.1.1-rc.2 and ui-slots is the registry core without
+// a client entry. Injecting them waits for rows that never arrive.
+for (const retired of ['@deepseek-ai/dsh-client-runtime', '@deepseek-ai/dsh-client-ui-slots']) {
+  if (clientInject.includes(retired)) {
+    throw new Error(`${retired} is not a loadable DSH 0.2.2-rc.5 client row`);
+  }
+}
+
 if (!/\bid\s*:\s*["']@xmanrui\/dsh-im["']/u.test(client)) {
   throw new Error('client bundle does not register the dsh-im loader id');
 }
@@ -142,20 +175,55 @@ if (client.includes('settings.plugins.tab') || clientSources.includes('settings.
   throw new Error('client source or bundle still contains the legacy Plugins-tab settings entry');
 }
 // Connections still have no channel-enable toggle. Checkable inputs are owned
-// only by the shared context editor and the saved-target Session sync row.
+// only by the shared context editor, the saved-target Session sync row, the
+// email settings, the Telegram thinking-traces block, Feishu panel settings,
+// the conversation-directory settings form, and the general Delivery tab.
 // The context editor contains one switch template and one mapped field-input
-// template; the delivery target adds one ordinary checkbox template.
+// template; the delivery target adds one ordinary checkbox template; the
+// Telegram thinking-traces block adds two ordinary checkbox templates (traces
+// and frame numbering). General settings adds two mapped switch templates: one
+// for the shared reply-content switches, one for the two Feishu panel
+// preferences. Conversation-directory settings adds one
+// switch template reused for the bot override and channel default. The Delivery
+// tab adds one ordinary checkbox template mapped over its two switches (mirror
+// Web input, deliver model answers).
 const contextEditorSource = await readFile(resolve(root, 'plugin-src/client/context-enhancement.js'), 'utf8');
 const deliverySettingsSource = await readFile(resolve(root, 'plugin-src/client/delivery-settings.js'), 'utf8');
+const emailSettingsSource = await readFile(resolve(root, 'plugin-src/client/channels/email/index.js'), 'utf8');
+const thinkingTracesSource = await readFile(resolve(root, 'plugin-src/client/channels/telegram/thinking-traces.js'), 'utf8');
+const botGeneralSettingsSource = await readFile(resolve(root, 'plugin-src/client/bot-general-settings.js'), 'utf8');
+const conversationDirectorySettingsSource = await readFile(resolve(root, 'plugin-src/client/channels/feishu/conversation-directory-settings.js'), 'utf8');
+const deliverySyncSettingsSource = await readFile(
+  resolve(root, 'plugin-src/client/delivery-sync-settings.js'),
+  'utf8',
+);
 const otherClientSources = clientSources
   .replace(contextEditorSource, '')
-  .replace(deliverySettingsSource, '');
+  .replace(deliverySettingsSource, '')
+  .replace(emailSettingsSource, '')
+  .replace(thinkingTracesSource, '')
+  .replace(botGeneralSettingsSource, '')
+  .replace(conversationDirectorySettingsSource, '')
+  .replace(deliverySyncSettingsSource, '');
 if (/role:\s*["']switch|type:\s*["']checkbox/.test(otherClientSources)
   || (deliverySettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
   || /role:\s*["']switch["']/u.test(deliverySettingsSource)
-  || (client.match(/role:\s*["']switch["']/g) ?? []).length !== 1
-  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 3) {
-  throw new Error('checkable inputs must be limited to context enhancement and Session sync');
+  || (thinkingTracesSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 2
+  || /role:\s*["']switch["']/u.test(thinkingTracesSource)
+  || (botGeneralSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 2
+  || (botGeneralSettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 2
+  || (conversationDirectorySettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
+  || (conversationDirectorySettingsSource.match(/role:\s*["']switch["']/g) ?? []).length !== 1
+  || (deliverySyncSettingsSource.match(/type:\s*["']checkbox["']/g) ?? []).length !== 1
+  || /role:\s*["']switch["']/u.test(deliverySyncSettingsSource)
+  || (client.match(/role:\s*["']switch["']/g) ?? []).length !== 4
+  || (client.match(/type:\s*["']checkbox["']/g) ?? []).length !== 9) {
+  throw new Error('checkable inputs must be limited to context enhancement, Session sync, email settings, Telegram thinking traces, Feishu panel settings, reply content, conversation-directory settings, and the Delivery tab');
+}
+for (const marker of ['bot.conversation-directory.set', 'bot.conversation-directory.default.set']) {
+  if (!host.includes(marker) || !client.includes(marker)) {
+    throw new Error(`conversation-directory RPC endpoint missing from Host or Client bundle: ${marker}`);
+  }
 }
 for (const marker of ['bot.context-enhancement.set', '<dsh_im_source>', '<dsh_im_source_guidance>']) {
   if (!host.includes(marker) || !client.includes(marker)) {
@@ -166,7 +234,7 @@ if (!client.includes('container-type: inline-size')
   || !client.includes('@container (max-width: 680px)')) {
   throw new Error('client bundle does not contain the narrow-panel DingTalk QR layout');
 }
-for (const marker of ['/feishu', '/weixin', '/dingtalk', '/wecom', '/qq', '/slack', '/telegram', '/discord', '/whatsapp']) {
+for (const marker of ['/feishu', '/weixin', '/dingtalk', '/wecom', '/qq', '/slack', '/telegram', '/discord', '/whatsapp', '/matrix']) {
   if (!host.includes(marker)) {
     throw new Error(`host bundle does not contain the internal ${marker} RPC provider`);
   }
@@ -206,7 +274,7 @@ const directDependencies = {
   '@tencent-connect/qqbot-nodejs': '1.0.4',
   '@wecom/aibot-node-sdk': '1.0.7',
   qrcode: '1.5.4',
-  undici: '7.29.0',
+  undici: '7.30.1',
 };
 for (const [name, version] of Object.entries(directDependencies)) {
   if (manifest.dependencies?.[name] !== version) {
@@ -238,10 +306,23 @@ if (/(?:from\s*|import\s*\(|require\s*\()\s*["'](?:@larksuiteoapi\/node-sdk|@whi
 if (!/(?:from\s*|import\s*\()\s*["']undici["']/.test(host)) {
   throw new Error('host bundle must retain undici as an external runtime dependency');
 }
-if ((executable.mode & 0o111) === 0) throw new Error('dsh-im CLI is not executable');
+if (process.platform !== 'win32' && (executable.mode & 0o111) === 0) {
+  throw new Error('dsh-im CLI is not executable');
+}
 if (/private-bot-token|must-be-rolled-back|DEEPSEEK_API_KEY=/.test(client + host)) {
   throw new Error('built artifacts contain a test or environment secret marker');
 }
-await import(pathToFileURL(resolve(root, 'lib/index.js')).href);
+const { createImHostPlugin } = await import(pathToFileURL(resolve(root, 'lib/index.js')).href);
+let deliveryApi;
+await createImHostPlugin().apply({
+  provide(name, service) {
+    if (name === 'dshIm') deliveryApi = service;
+  },
+  // Inspect the published service without starting channels or opening connections.
+  inject() {},
+});
+if (typeof deliveryApi?.createTarget !== 'function') {
+  throw new Error('host bundle must expose dshIm.createTarget; rebuild before publishing');
+}
 
 console.log('Verified dsh-im package artifacts.');

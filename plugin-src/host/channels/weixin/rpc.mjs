@@ -1,10 +1,14 @@
+import { SET_MESSAGE_MODE_ENDPOINT, validMessageModePayload } from '../../../../src/channels/shared/message-mode.mjs';
+import { SET_REPLY_CONTENT_ENDPOINT, validReplyContentPayload } from '../shared/reply-content-rpc.mjs';
+import { SET_ALIAS_ENDPOINT, validAliasPayload } from '../shared/bot-alias-rpc.mjs';
 import { registerManagementRpc } from '../../../management-rpc.mjs';
-import QRCode from 'qrcode';
+import QRCode from '../../../../src/channels/shared/qrcode.mjs';
+import { qrEncodingError } from '../../../../src/channels/shared/qr-encoding-error.mjs';
+import { createWeixinDiagnostics, weixinStageError } from '../../../../src/channels/weixin/connection-error.mjs';
 import { SET_CONTEXT_ENHANCEMENT_ENDPOINT, validContextEnhancementPayload } from '../shared/context-enhancement-rpc.mjs';
 import { SET_ACCESS_POLICY_ENDPOINT, validAccessPolicyPayload } from '../shared/access-policy-rpc.mjs';
 import { resolveRpcAuthority } from '../../rpc-authority.mjs';
 import {
-  publicWorkspaceError,
   SET_WORKSPACE_ENDPOINT,
   validWorkspacePayload,
 } from '../shared/workspace-rpc.mjs';
@@ -31,7 +35,10 @@ export const WEIXIN_ENDPOINTS = Object.freeze({
   setModel: SET_MODEL_ENDPOINT,
   setAgentPreset: SET_AGENT_PRESET_ENDPOINT,
   setContextEnhancement: SET_CONTEXT_ENHANCEMENT_ENDPOINT,
+  setBusyMessageMode: SET_MESSAGE_MODE_ENDPOINT,
+  setReplyContent: SET_REPLY_CONTENT_ENDPOINT,
   setAccessPolicy: SET_ACCESS_POLICY_ENDPOINT,
+  setAlias: SET_ALIAS_ENDPOINT,
 });
 export const WEIXIN_RPC_ENDPOINTS = Object.freeze(Object.values(WEIXIN_ENDPOINTS));
 
@@ -93,6 +100,14 @@ function payloadFailure(endpoint, payload) {
     return validAgentPresetPayload(payload)
       ? null : '请选择 Agent Preset。';
   }
+  if (endpoint === WEIXIN_ENDPOINTS.setReplyContent) {
+    return validReplyContentPayload(payload)
+      ? null : '请选择要投递的回复内容。';
+  }
+  if (endpoint === WEIXIN_ENDPOINTS.setBusyMessageMode) {
+    return validMessageModePayload(payload)
+      ? null : '请提交有效的消息处理方式。';
+  }
   if (endpoint === WEIXIN_ENDPOINTS.setContextEnhancement) {
     return validContextEnhancementPayload(payload)
       ? null : '请提交有效的上下文增强设置。';
@@ -100,6 +115,10 @@ function payloadFailure(endpoint, payload) {
   if (endpoint === WEIXIN_ENDPOINTS.setAccessPolicy) {
     return validAccessPolicyPayload(payload)
       ? null : '请提交有效的访问设置。';
+  }
+  if (endpoint === WEIXIN_ENDPOINTS.setAlias) {
+    return validAliasPayload(payload)
+      ? null : '请输入有效的别名（最多 80 个字符）。';
   }
   return 'Unknown Weixin endpoint.';
 }
@@ -110,13 +129,6 @@ function badRequest(message) {
 
 function cancelled() {
   return { ok: false, error: { code: 'cancelled', message: 'The request was cancelled.' } };
-}
-
-function internalFailure() {
-  return {
-    ok: false,
-    error: { code: 'weixin-operation-failed', message: '微信操作失败，请稍后重试。' },
-  };
 }
 
 async function qrDataUrl(value) {
@@ -137,7 +149,9 @@ async function withEncodedQr(value, encodeQr) {
 }
 
 async function publicStatus(status, encodeQr) {
-  const safe = structuredClone(status);
+  let safe;
+  try { safe = structuredClone(status); }
+  catch (error) { throw weixinStageError('status-read-failed', error); }
   if (safe.provisioning) safe.provisioning = await withEncodedQr(safe.provisioning, encodeQr);
   return safe;
 }
@@ -155,14 +169,17 @@ function assertController(controller) {
   }
 }
 
-export function createWeixinRpcHandler(controller, { encodeQr = qrDataUrl } = {}) {
+export function createWeixinRpcHandler(controller, { encodeQr = qrDataUrl, logger = console, diagnostics = createWeixinDiagnostics({ logger }) } = {}) {
   assertController(controller);
   const qrCache = new Map();
   const cachedEncode = (url) => {
     let encoded = qrCache.get(url);
     if (!encoded) {
       if (qrCache.size >= 16) qrCache.delete(qrCache.keys().next().value);
-      encoded = Promise.resolve().then(() => encodeQr(url));
+      encoded = Promise.resolve().then(() => encodeQr(url)).catch(error => {
+        if (qrCache.get(url) === encoded) qrCache.delete(url);
+        throw weixinStageError('qr-encode-failed', qrEncodingError(error));
+      });
       qrCache.set(url, encoded);
     }
     return encoded;
@@ -187,7 +204,7 @@ export function createWeixinRpcHandler(controller, { encodeQr = qrDataUrl } = {}
         value = await withEncodedQr(started, cachedEncode);
       } else if (endpoint === WEIXIN_ENDPOINTS.pollProvisioning) {
         const current = await controller.registrationStatus(payload.attemptId);
-        if (!current) return badRequest('The provisioning attempt no longer exists.');
+        if (!current) throw weixinStageError('provision-attempt-not-found', undefined, 'qr.poll');
         value = await withEncodedQr(current, cachedEncode);
       } else if (endpoint === WEIXIN_ENDPOINTS.submitVerification) {
         value = await withEncodedQr(
@@ -196,7 +213,7 @@ export function createWeixinRpcHandler(controller, { encodeQr = qrDataUrl } = {}
         );
       } else if (endpoint === WEIXIN_ENDPOINTS.cancelProvisioning) {
         value = await controller.cancelProvisioning(payload.attemptId);
-        if (!value) return badRequest('The provisioning attempt no longer exists.');
+        if (!value) throw weixinStageError('provision-attempt-not-found', undefined, 'qr.cancel');
       } else if (endpoint === WEIXIN_ENDPOINTS.reconnectBot) {
         const snapshot = await controller.reconnectBot(payload.botId);
         if (signal?.aborted) return cancelled();
@@ -231,10 +248,23 @@ export function createWeixinRpcHandler(controller, { encodeQr = qrDataUrl } = {}
           await controller.updateModel(payload.botId, payload.model),
           cachedEncode,
         );
+      } else if (endpoint === WEIXIN_ENDPOINTS.setReplyContent) {
+        if (typeof controller.updateReplyContent !== 'function') throw new Error('Reply content update is unavailable');
+        value = await controller.updateReplyContent(payload.botId, payload.replyContent);
+      } else if (endpoint === WEIXIN_ENDPOINTS.setBusyMessageMode) {
+        if (typeof controller.updateBusyMessageMode !== 'function') throw new Error('Message mode update is unavailable');
+        value = await controller.updateBusyMessageMode(
+          payload.botId, payload.busyMessageMode, (status) => publicStatus(status, cachedEncode),
+        );
       } else if (endpoint === WEIXIN_ENDPOINTS.setContextEnhancement) {
         if (typeof controller.updateContextEnhancement !== 'function') throw new Error('Context enhancement update is unavailable');
         value = await controller.updateContextEnhancement(
           payload.botId, payload.config, (status) => publicStatus(status, cachedEncode),
+        );
+      } else if (endpoint === WEIXIN_ENDPOINTS.setAlias) {
+        if (typeof controller.updateAlias !== 'function') throw new Error('Alias update is unavailable');
+        value = await controller.updateAlias(
+          payload.botId, payload.alias, (status) => publicStatus(status, cachedEncode),
         );
       } else if (endpoint === WEIXIN_ENDPOINTS.setAccessPolicy) {
         if (typeof controller.updateAccessPolicy !== 'function') throw new Error('Access policy update is unavailable');
@@ -252,10 +282,17 @@ export function createWeixinRpcHandler(controller, { encodeQr = qrDataUrl } = {}
       }
       return signal?.aborted ? cancelled() : { ok: true, value };
     } catch (error) {
-      const workspaceError = publicWorkspaceError(error);
-      return signal?.aborted ? cancelled() : workspaceError
-        ? { ok: false, error: workspaceError }
-        : internalFailure();
+      if (signal?.aborted) return cancelled();
+      const context = {
+        'connection.status': ['status.read', 'status-read-failed'],
+        'provision.begin': ['qr.begin', 'qr-start-failed'],
+        'provision.poll': ['qr.poll'], 'provision.verify': ['qr.verify'], 'provision.cancel': ['qr.cancel'],
+        'bot.reconnect': ['connection.start', 'connection-start-failed'],
+        'bot.delete': ['account.remove'], 'bot.workspace.set': ['workspace.write', 'workspace-save-failed'],
+      }[endpoint] ?? ['workspace.write', 'workspace-save-failed'];
+      return { ok: false, error: diagnostics.report(error, {
+        operation: endpoint, stage: context[0], code: context[1], botId: payload.botId,
+      }).publicError };
     }
   };
 }

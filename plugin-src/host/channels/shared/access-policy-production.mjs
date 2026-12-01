@@ -91,10 +91,23 @@ export function initialAccessPolicyFor(channel, config = {}) {
       group: allowlistScope(),
     });
   }
-  if (['dingtalk', 'wecom', 'wecom-app', 'slack', 'discord'].includes(key)) {
+  if (['dingtalk', 'wecom', 'wecom-app', 'slack', 'discord', 'imessage', 'matrix'].includes(key)) {
     return createAccessPolicy({ direct: openScope(), group: openScope() });
   }
   throw new TypeError(`Unsupported access-policy channel: ${channel}`);
+}
+
+/**
+ * Seed newly connected bots after startup has migrated existing bots with
+ * initialAccessPolicyFor(). Open Feishu/QQ messages and commands in both chat
+ * types; workspace ensure() preserves any policy already saved.
+ */
+export function newBotAccessPolicyFor(channel, config = {}) {
+  const key = String(channel ?? '').trim().toLowerCase();
+  if (key === 'feishu' || key === 'qq') {
+    return createAccessPolicy({ direct: openScope(), group: openScope() });
+  }
+  return initialAccessPolicyFor(channel, config);
 }
 
 export function privilegedSenderIdsFor(channel, config = {}) {
@@ -109,6 +122,7 @@ export function privilegedSenderIdsFor(channel, config = {}) {
   }
   if (key === 'qq') return cleanIds(config.ownerUserOpenid).filter((id) => id !== '*');
   if (key === 'whatsapp') return cleanIds(config.accountJid);
+  if (key === 'discord') return cleanIds(config.ownerUserId);
   return [];
 }
 
